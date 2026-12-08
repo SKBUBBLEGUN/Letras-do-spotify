@@ -20,16 +20,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.11.1'
 
@@ -80,7 +80,7 @@ jobs:
 
           BADGING=$("$AAPT" dump badging "$APK")
           echo "$BADGING" | grep -F "package: name='com.skbubblegun.letrasspotify' versionCode='5' versionName='1.4'"
-          CERT_SHA1=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/certificate SHA-1 digest:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          CERT_SHA1=$("$APKSIGNER" verify --print-certs "$APK" 2>&1 | sed -nE 's/.*certificate SHA-1 digest: ([[:xdigit:]]{40}).*/\1/ip' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
           EXPECTED_SHA1="44B228BD3748893E9C72A41B518E17F2D917AA3E"
           echo "Keystore certificate SHA-1: $EXPECTED_SHA1"
           echo "Built APK certificate SHA-1: $CERT_SHA1"
