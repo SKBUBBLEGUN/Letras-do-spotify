@@ -82,7 +82,10 @@ jobs:
           echo "$BADGING" | grep -F "package: name='com.skbubblegun.letrasspotify' versionCode='5' versionName='1.4'"
           CERT_SHA1=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/certificate SHA-1 digest:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
           EXPECTED_SHA1="44B228BD3748893E9C72A41B518E17F2D917AA3E"
-          test "$CERT_SHA1" = "$EXPECTED_SHA1" || { echo "::error::APK certificate does not match the previous release."; exit 1; }
+          echo "Keystore certificate SHA-1: $EXPECTED_SHA1"
+          echo "Built APK certificate SHA-1: $CERT_SHA1"
+          test -n "$CERT_SHA1" || { echo "::error::Could not read the APK signing certificate."; exit 1; }
+          test "$CERT_SHA1" = "$EXPECTED_SHA1" || { echo "::error::APK was signed with a different certificate; compare the two SHA-1 values above."; exit 1; }
           echo "Release APK verified: applicationId, version 1.4 (versionCode 5), and signing certificate."
 
       - name: Upload installable APK
