@@ -34,7 +34,7 @@ final class CoverBackgroundDrawable extends Drawable {
         this.strokeWidth = strokeWidth;
     }
 
-    void setTint(int color) {
+    void setAccentTint(int color) {
         tint = color;
         invalidateSelf();
     }
