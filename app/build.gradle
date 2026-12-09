@@ -2,11 +2,6 @@ plugins {
     id 'com.android.application'
 }
 
-def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
-def releaseKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
-def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')
-def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')
-
 android {
     namespace 'com.skbubblegun.letrasspotify'
     compileSdk 35
@@ -15,23 +10,28 @@ android {
         applicationId 'com.skbubblegun.letrasspotify'
         minSdk 23
         targetSdk 35
-        versionCode 5
-        versionName '1.4'
+        versionCode 7
+        versionName '1.6'
     }
 
     signingConfigs {
         release {
-            if (releaseKeystorePath && releaseKeystorePassword && releaseKeyAlias && releaseKeyPassword) {
-                storeFile file(releaseKeystorePath)
-                storePassword releaseKeystorePassword
-                keyAlias releaseKeyAlias
-                keyPassword releaseKeyPassword
-            } else {
-                throw new GradleException("Release signing variables are missing; refusing to create an unsigned or debug-signed release APK.")
+            def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: "${rootDir}/release-key.jks"
+            def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            def keyAliasValue = System.getenv('ANDROID_KEY_ALIAS')
+            def keyPasswordValue = System.getenv('ANDROID_KEY_PASSWORD')
+
+            if (!keystorePassword || !keyAliasValue || !keyPasswordValue) {
+                throw new GradleException("Release signing secrets are missing. Refusing to build an unsigned release APK.")
             }
-            if (!file(releaseKeystorePath).isFile()) {
-                throw new GradleException("Release keystore file was not found at ANDROID_KEYSTORE_PATH.")
+            if (!file(keystorePath).isFile()) {
+                throw new GradleException("Release keystore file not found at: ${keystorePath}")
             }
+
+            storeFile file(keystorePath)
+            storePassword keystorePassword
+            keyAlias keyAliasValue
+            keyPassword keyPasswordValue
         }
     }
 

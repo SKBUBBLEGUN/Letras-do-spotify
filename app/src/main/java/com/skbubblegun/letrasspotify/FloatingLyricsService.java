@@ -1,246 +1,699 @@
 package com.skbubblegun.letrasspotify;
 
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
-import android.graphics.Canvas;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
+import android.provider.Settings;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.StyleSpan;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
-import android.widget.Button;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.TranslateAnimation;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
+import android.widget.TextSwitcher;
 import android.widget.TextView;
+import android.widget.Toast;
 
-import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Locale;
 
+/**
+ * Janela flutuante no estilo da notificação de mídia: a capa preenche o fundo,
+ * com título • artista, letra (linha anterior, atual e próxima), progresso e controles.
+ */
 public class FloatingLyricsService extends Service {
-    public static final String ACTION_UPDATE = "com.skbubblegun.letrasspotify.UPDATE_OVERLAY";
-    private static final String ACTION_CONTROL = "com.skbubblegun.letrasspotify.OVERLAY_CONTROL";
+    private static final String ACTION_STOP = "com.skbubblegun.letrasspotify.STOP_OVERLAY";
     private static final String CHANNEL = "floating_lyrics";
+    private static final int NOTIFICATION_ID = 7413;
+    private static final int SHADOW = 0xB0000000;
+
+    private PlayerEngine engine;
     private WindowManager wm;
-    private View panel;
-    private TextView title, artist, lyric, elapsed, duration;
-    private ProgressBar progress;
-    private Button playPause;
-    private RecordView record;
-    private boolean attached;
-    private boolean lastPlaying;
-    private final ExecutorService controlWorker = Executors.newSingleThreadExecutor();
+    private WindowManager.LayoutParams lp;
+    private OverlayRoot root;
+    private LinearLayout panel;
+    private FrameLayout bubble;
+    private VinylView vinylPanel, vinylBubble;
+    private TextView titleLine, prevLine, nextLine, elapsed, duration;
+    private TextSwitcher lyricSwitcher;
+    private SeekBarView progress;
+    private MediaIconView playPause;
+    private CoverBackgroundDrawable coverBg;
+    private GradientDrawable bubbleBg;
+    private ValueAnimator tintAnim, posAnim;
+    private int tint = Ui.GREEN;
+    private int sw, sh, panelHeight;
+    private boolean attached, collapsed, closing, transitioning, frameScheduled, listenerAdded;
+    private String shownLine, shownPrev = "", shownNext = "", shownTitleKey = "";
+    private long lastElapsedSec = -1, lastDuration = -1;
+    private int lastIdx = -3, lastStatus = -1;
+    private Object lastLyrics;
+
+    private int dp(float v) { return Ui.dp(this, v); }
+    private SharedPreferences prefs() { return getSharedPreferences(PlayerEngine.PREF, MODE_PRIVATE); }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onCreate() {
         super.onCreate();
         startForegroundNotification();
-        if (Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this)) createOverlay();
-        else stopSelf();
-    }
-    @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_UPDATE.equals(intent.getAction())) {
-            updateText(intent.getStringExtra("title"), intent.getStringExtra("artist"),
-                    intent.getStringExtra("lyric"), intent.getBooleanExtra("playing", false),
-                    intent.getLongExtra("position", 0), intent.getLongExtra("duration", 0));
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+            stopSelf();
+            return;
         }
+        engine = PlayerEngine.get(this);
+        createOverlay();
+        engine.addListener(listener);
+        listenerAdded = true;
+        engine.refreshNow();
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) closeAnimated();
         return START_STICKY;
     }
-    private void startForegroundNotification() {
-        NotificationManager nm = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Letras flutuantes", NotificationManager.IMPORTANCE_LOW));
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        b.setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("Letras do Spotify").setContentText("Janela flutuante ativa").setOngoing(true);
-        startForeground(7413, b.build());
+
+    @Override public void onDestroy() {
+        prefs().edit().putBoolean("overlay_enabled", false).apply();
+        if (listenerAdded && engine != null) engine.removeListener(listener);
+        if (tintAnim != null) tintAnim.cancel();
+        if (posAnim != null) posAnim.cancel();
+        if (attached && wm != null) {
+            try {
+                wm.removeView(root);
+            } catch (Exception ignored) {
+                // já removida
+            }
+            attached = false;
+        }
+        stopForeground(true);
+        super.onDestroy();
     }
-    private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + .5f); }
-    private TextView label(String value, int size, boolean bold) {
-        TextView t = new TextView(this); t.setText(value); t.setTextColor(Color.WHITE); t.setTextSize(size);
-        if (bold) t.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (!attached) return;
+        measureScreen();
+        panel.getLayoutParams().width = panelWidth();
+        panel.requestLayout();
+        moveTo(lp.x, lp.y);
+        savePosition();
+    }
+
+    // ------------------------------------------------------------ notificação
+
+    private void startForegroundNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Janela flutuante", NotificationManager.IMPORTANCE_LOW));
+        }
+        int immutable = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
+        Intent stop = new Intent(this, FloatingLyricsService.class).setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_UPDATE_CURRENT | immutable);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
+        b.setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("Letras do Spotify")
+                .setContentText("Janela flutuante ativa")
+                .setOngoing(true)
+                .setContentIntent(openPi)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Fechar", stopPi);
+        startForeground(NOTIFICATION_ID, b.build());
+    }
+
+    // ----------------------------------------------------------------- janela
+
+    @SuppressWarnings("deprecation")
+    private void measureScreen() {
+        DisplayMetrics m = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(m);
+        sw = m.widthPixels;
+        sh = m.heightPixels;
+    }
+
+    private int panelWidth() { return Math.min(dp(336), sw - dp(16)); }
+    private int bubbleSize() { return dp(58); }
+    private int curW() { return collapsed ? bubbleSize() : panelWidth(); }
+    private int curH() { return collapsed ? bubbleSize() : (panelHeight > 0 ? panelHeight : dp(300)); }
+
+    private void createOverlay() {
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        measureScreen();
+        collapsed = prefs().getBoolean("overlay_collapsed", false);
+        root = new OverlayRoot(this);
+        buildPanel();
+        buildBubble();
+        root.addView(panel, new FrameLayout.LayoutParams(panelWidth(), FrameLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(bubble, new FrameLayout.LayoutParams(bubbleSize(), bubbleSize()));
+        panel.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        bubble.setVisibility(collapsed ? View.VISIBLE : View.GONE);
+
+        int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        lp = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        SharedPreferences p = prefs();
+        lp.x = p.getInt("overlay_x", (sw - curW()) / 2);
+        lp.y = p.getInt("overlay_y", dp(90));
+        lp.x = Math.max(0, Math.min(lp.x, sw - curW()));
+        lp.y = Math.max(0, Math.min(lp.y, sh - curH()));
+        wm.addView(root, lp);
+        attached = true;
+
+        root.setAlpha(0f);
+        root.setScaleX(0.86f);
+        root.setScaleY(0.86f);
+        root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(340)
+                .setInterpolator(new OvershootInterpolator(1.4f)).start();
+        tint = engine.accent();
+        applyTint();
+        vinylPanel.setArt(engine.art(), engine.accent());
+        vinylBubble.setArt(engine.art(), engine.accent());
+        coverBg.setArt(engine.art(), false);
+        render(false);
+    }
+
+    private TextView label(float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(bold ? Ui.bold() : Ui.medium());
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setShadowLayer(dp(3), 0, dp(1), SHADOW);
         return t;
     }
-    private void createOverlay() {
-        if (attached) return;
-        wm = (WindowManager)getSystemService(WINDOW_SERVICE);
-        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(8), dp(14), dp(10)); card.setBackgroundColor(Color.rgb(19,19,22));
-        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView handle = label("━━━━━━━━", 12, true); handle.setTextColor(Color.GRAY);
-        TextView brand = label("  LETRAS DO SPOTIFY", 11, true); brand.setTextColor(Color.rgb(30,215,96));
-        Button close = controlButton("×"); close.setTextSize(19);
-        header.addView(handle); header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1)); header.addView(close);
-        card.addView(header);
-        title = label("Abra o Spotify", 14, true); title.setPadding(0, dp(4), 0, 0); card.addView(title);
-        artist = label("", 11, false); artist.setTextColor(Color.LTGRAY); card.addView(artist);
-        lyric = label("Aguardando música…", 20, true); lyric.setGravity(Gravity.CENTER);
-        lyric.setMinHeight(dp(76)); lyric.setPadding(dp(4), dp(8), dp(4), dp(8)); card.addView(lyric);
-        LinearLayout timeRow = new LinearLayout(this); timeRow.setGravity(Gravity.CENTER_VERTICAL);
-        elapsed = label("0:00", 10, false); elapsed.setTextColor(Color.LTGRAY);
-        duration = label("0:00", 10, false); duration.setTextColor(Color.LTGRAY);
-        timeRow.addView(elapsed); timeRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1)); timeRow.addView(duration);
-        card.addView(timeRow);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(1000);
-        if (Build.VERSION.SDK_INT >= 21) progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.rgb(30,215,96)));
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(4));
-        progressParams.bottomMargin = dp(5);
-        card.addView(progress, progressParams);
-        LinearLayout footer = new LinearLayout(this); footer.setGravity(Gravity.CENTER_VERTICAL);
-        Button prev = controlButton("⏮"), next = controlButton("⏭");
-        playPause = controlButton("Ⅱ");
-        footer.addView(prev, new LinearLayout.LayoutParams(dp(58), dp(48)));
-        footer.addView(playPause, new LinearLayout.LayoutParams(dp(58), dp(48)));
-        footer.addView(next, new LinearLayout.LayoutParams(dp(58), dp(48)));
-        record = new RecordView(this); footer.addView(record, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        card.addView(footer);
-        prev.setOnClickListener(v -> sendControl("previous"));
-        playPause.setOnClickListener(v -> sendControl("toggle"));
-        next.setOnClickListener(v -> sendControl("next"));
-        close.setOnClickListener(v -> stopSelf());
-        DragTouchListener drag = new DragTouchListener();
-        card.setOnTouchListener(drag);
-        header.setOnTouchListener(drag);
-        title.setOnTouchListener(drag);
-        artist.setOnTouchListener(drag);
-        lyric.setOnTouchListener(drag);
-        timeRow.setOnTouchListener(drag);
-        progress.setOnTouchListener(drag);
-        WindowManager.LayoutParams p = new WindowManager.LayoutParams(dp(310), WindowManager.LayoutParams.WRAP_CONTENT,
-                Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL; p.y = dp(90);
-        wm.addView(card, p); panel = card; attached = true;
+
+    private Animation slide(float fromY, float toY, float fromA, float toA, long dur, boolean decel) {
+        AnimationSet set = new AnimationSet(true);
+        set.addAnimation(new TranslateAnimation(0, 0, fromY, toY));
+        set.addAnimation(new AlphaAnimation(fromA, toA));
+        set.setDuration(dur);
+        set.setInterpolator(decel ? new DecelerateInterpolator(1.4f) : new AccelerateInterpolator());
+        return set;
     }
-    private Button controlButton(String text) {
-        Button b = new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setTextSize(16);
-        b.setAllCaps(false); b.setPadding(0,0,0,0); b.setBackgroundColor(Color.TRANSPARENT); return b;
+
+    private MediaIconView circleButton(int type, int sizeDp, int fill, String description, View.OnClickListener action) {
+        MediaIconView b = new MediaIconView(this, type);
+        b.setColors(Color.WHITE, fill);
+        b.setContentDescription(description);
+        b.setOnClickListener(action);
+        return b;
     }
-    private void sendControl(String command) {
-        controlWorker.execute(() -> {
-            HttpURLConnection connection = null;
-            try {
-                android.content.SharedPreferences prefs = getSharedPreferences("spotify_native", MODE_PRIVATE);
-                String token = prefs.getString("access", null);
-                if (token == null) throw new Exception("Abra o aplicativo e conecte ao Spotify novamente.");
-                if (System.currentTimeMillis() >= prefs.getLong("expires", 0)) {
-                    String refresh = prefs.getString("refresh", null);
-                    if (refresh == null) throw new Exception("Sessão expirada. Conecte novamente.");
-                    String body = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(refresh, "UTF-8")
-                            + "&client_id=" + URLEncoder.encode(prefs.getString("client_id", ""), "UTF-8");
-                    HttpURLConnection refreshConnection = (HttpURLConnection)new URL("https://accounts.spotify.com/api/token").openConnection();
-                    refreshConnection.setRequestMethod("POST");
-                    refreshConnection.setConnectTimeout(15000); refreshConnection.setReadTimeout(15000);
-                    refreshConnection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
-                    refreshConnection.setDoOutput(true);
-                    try (OutputStream out = refreshConnection.getOutputStream()) { out.write(body.getBytes("UTF-8")); }
-                    int refreshCode = refreshConnection.getResponseCode();
-                    InputStream refreshStream = refreshCode >= 200 && refreshCode < 300 ? refreshConnection.getInputStream() : refreshConnection.getErrorStream();
-                    StringBuilder refreshJson = new StringBuilder();
-                    if (refreshStream != null) try (BufferedReader reader = new BufferedReader(new InputStreamReader(refreshStream, "UTF-8"))) {
-                        String line; while ((line = reader.readLine()) != null) refreshJson.append(line);
-                    }
-                    refreshConnection.disconnect();
-                    if (refreshCode < 200 || refreshCode >= 300) throw new Exception("Falha ao renovar a sessão (HTTP " + refreshCode + ").");
-                    JSONObject refreshed = new JSONObject(refreshJson.toString());
-                    token = refreshed.getString("access_token");
-                    android.content.SharedPreferences.Editor edit = prefs.edit().putString("access", token)
-                            .putLong("expires", System.currentTimeMillis() + refreshed.optLong("expires_in", 3600) * 1000L - 30000);
-                    if (refreshed.has("refresh_token")) edit.putString("refresh", refreshed.getString("refresh_token"));
-                    edit.apply();
-                }
-                String endpoint, method;
-                if ("previous".equals(command)) { endpoint = "/me/player/previous"; method = "POST"; }
-                else if ("next".equals(command)) { endpoint = "/me/player/next"; method = "POST"; }
-                else { endpoint = lastPlaying ? "/me/player/pause" : "/me/player/play"; method = "PUT"; }
-                connection = (HttpURLConnection)new URL("https://api.spotify.com/v1" + endpoint).openConnection();
-                connection.setRequestMethod(method);
-                connection.setConnectTimeout(15000); connection.setReadTimeout(15000);
-                connection.setRequestProperty("Authorization", "Bearer " + token);
-                int code = connection.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    InputStream error = connection.getErrorStream();
-                    StringBuilder detail = new StringBuilder();
-                    if (error != null) try (BufferedReader reader = new BufferedReader(new InputStreamReader(error, "UTF-8"))) {
-                        String line; while ((line = reader.readLine()) != null) detail.append(line);
-                    }
-                    throw new Exception("Spotify HTTP " + code + (detail.length() > 0 ? ": " + detail : ""));
-                }
-                if ("toggle".equals(command)) lastPlaying = !lastPlaying;
-            } catch (Exception error) {
-                String message = error.getMessage() == null ? "Não foi possível controlar a reprodução." : error.getMessage();
-                new Handler(getMainLooper()).post(() -> android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show());
-            } finally {
-                if (connection != null) connection.disconnect();
-            }
+
+    private void buildPanel() {
+        panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(12), dp(16), dp(14));
+        coverBg = new CoverBackgroundDrawable(dp(30), Math.max(1, dp(1)));
+        panel.setBackground(coverBg);
+        panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, oldR, ob) -> {
+            if (v.getVisibility() == View.VISIBLE && b - t > 0) panelHeight = b - t;
         });
+        int style = prefs().getInt("vinyl_style", VinylView.STYLE_MARBLE);
+
+        // linha superior: vinil girando + nome do app + minimizar/fechar
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        vinylPanel = new VinylView(this);
+        vinylPanel.setStyle(style);
+        header.addView(vinylPanel, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView brand = label(11, Color.argb(225, 255, 255, 255), false);
+        brand.setText("Letras do Spotify");
+        brand.setLetterSpacing(0.04f);
+        brand.setPadding(dp(10), 0, 0, 0);
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(circleButton(MediaIconView.MINIMIZE, 32, Color.argb(46, 255, 255, 255), "Minimizar",
+                v -> setCollapsed(true)), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        closeLp.leftMargin = dp(6);
+        header.addView(circleButton(MediaIconView.CLOSE, 32, Color.argb(46, 255, 255, 255), "Fechar",
+                v -> closeAnimated()), closeLp);
+        panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        // título • artista (centralizado, como na notificação)
+        titleLine = label(15, Color.WHITE, false);
+        titleLine.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-1, -2);
+        titleLp.topMargin = dp(8);
+        panel.addView(titleLine, titleLp);
+
+        // letra: linha anterior, atual (grande) e próxima
+        prevLine = label(12, Color.argb(130, 255, 255, 255), false);
+        prevLine.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(-1, -2);
+        prevLp.topMargin = dp(10);
+        panel.addView(prevLine, prevLp);
+        lyricSwitcher = new TextSwitcher(this);
+        lyricSwitcher.setFactory(() -> {
+            TextView t = new TextView(this);
+            t.setTextSize(19);
+            t.setTextColor(Color.WHITE);
+            t.setTypeface(Ui.bold());
+            t.setGravity(Gravity.CENTER);
+            t.setMaxLines(3);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setShadowLayer(dp(4), 0, dp(1), 0xC0000000);
+            t.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+            return t;
+        });
+        lyricSwitcher.setInAnimation(slide(dp(16), 0, 0f, 1f, 320, true));
+        lyricSwitcher.setOutAnimation(slide(0, -dp(16), 1f, 0f, 220, false));
+        panel.addView(lyricSwitcher, new LinearLayout.LayoutParams(-1, dp(64)));
+        nextLine = label(13, Color.argb(150, 255, 255, 255), false);
+        nextLine.setGravity(Gravity.CENTER);
+        panel.addView(nextLine, new LinearLayout.LayoutParams(-1, -2));
+
+        // progresso com marcador + tempos
+        progress = new SeekBarView(this);
+        progress.setInteractive(false);
+        progress.setFillColor(Color.WHITE);
+        progress.setAlwaysThumb(true, tint);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, dp(14));
+        pp.topMargin = dp(10);
+        panel.addView(progress, pp);
+        LinearLayout times = new LinearLayout(this);
+        elapsed = label(11, Color.argb(190, 255, 255, 255), false);
+        duration = label(11, Color.argb(190, 255, 255, 255), false);
+        duration.setGravity(Gravity.END);
+        times.addView(elapsed, new LinearLayout.LayoutParams(0, -2, 1f));
+        times.addView(duration, new LinearLayout.LayoutParams(0, -2, 1f));
+        panel.addView(times, new LinearLayout.LayoutParams(-1, -2));
+
+        // controles em círculos translúcidos
+        LinearLayout controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER);
+        MediaIconView prev = circleButton(MediaIconView.PREV, 46, Color.argb(56, 255, 255, 255), "Anterior", v -> engine.skip(false));
+        playPause = circleButton(MediaIconView.PLAY_PAUSE, 58, Color.argb(72, 255, 255, 255), "Tocar ou pausar", v -> engine.togglePlay());
+        MediaIconView next = circleButton(MediaIconView.NEXT, 46, Color.argb(56, 255, 255, 255), "Próxima", v -> engine.skip(true));
+        controls.addView(prev, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(58), dp(58));
+        playLp.leftMargin = dp(14);
+        playLp.rightMargin = dp(14);
+        controls.addView(playPause, playLp);
+        controls.addView(next, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams controlsLp = new LinearLayout.LayoutParams(-1, -2);
+        controlsLp.topMargin = dp(6);
+        panel.addView(controls, controlsLp);
     }
-    private String time(long ms) { long s=Math.max(0,ms/1000); return String.format(java.util.Locale.US,"%d:%02d",s/60,s%60); }
-    private void updateText(String t, String a, String l, boolean playing, long position, long total) {
-        if (!attached) createOverlay();
-        if (title != null) title.setText(t == null ? "" : t);
-        if (artist != null) artist.setText(a == null ? "" : a);
-        if (lyric != null) lyric.setText(l == null || l.isEmpty() ? "♪" : l);
-        if (progress != null) progress.setProgress(total > 0 ? (int)Math.min(1000, Math.max(0, position * 1000 / total)) : 0);
-        if (elapsed != null) elapsed.setText(time(position));
-        if (duration != null) duration.setText(time(total));
-        lastPlaying = playing;
-        if (record != null) record.setPlaying(playing);
-        if (playPause != null) playPause.setText(playing ? "Ⅱ" : "▶");
+
+    private void buildBubble() {
+        bubble = new FrameLayout(this);
+        bubbleBg = new GradientDrawable();
+        bubbleBg.setShape(GradientDrawable.OVAL);
+        bubbleBg.setColor(Color.argb(240, 14, 14, 18));
+        bubbleBg.setStroke(dp(2), tint);
+        bubble.setBackground(bubbleBg);
+        vinylBubble = new VinylView(this);
+        vinylBubble.setStyle(prefs().getInt("vinyl_style", VinylView.STYLE_MARBLE));
+        bubble.addView(vinylBubble, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
     }
-    private class DragTouchListener implements View.OnTouchListener {
-        int x, y; float tx, ty;
-        @Override public boolean onTouch(View v, MotionEvent e) {
-            WindowManager.LayoutParams p = (WindowManager.LayoutParams)panel.getLayoutParams();
-            if (e.getAction() == MotionEvent.ACTION_DOWN) { x=p.x; y=p.y; tx=e.getRawX(); ty=e.getRawY(); return true; }
-            if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                p.x=x+(int)(e.getRawX()-tx); p.y=y+(int)(e.getRawY()-ty); wm.updateViewLayout(panel,p); return true;
+
+    // ------------------------------------------------------------- arrastar
+
+    private final class OverlayRoot extends FrameLayout {
+        private float downX, downY;
+        private int startX, startY;
+        private boolean dragging;
+        private final int slop;
+
+        OverlayRoot(Context c) {
+            super(c);
+            slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+
+        private boolean beyondSlop(MotionEvent e) {
+            return Math.abs(e.getRawX() - downX) > slop || Math.abs(e.getRawY() - downY) > slop;
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+                    startX = lp.x;
+                    startY = lp.y;
+                    dragging = false;
+                    if (posAnim != null) posAnim.cancel();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging && beyondSlop(e)) {
+                        dragging = true;
+                        beginDrag();
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
             }
-            return e.getAction() == MotionEvent.ACTION_UP;
+            return false;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging && beyondSlop(e)) {
+                        dragging = true;
+                        beginDrag();
+                    }
+                    if (dragging) moveTo(startX + (int) (e.getRawX() - downX), startY + (int) (e.getRawY() - downY));
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) {
+                        dragging = false;
+                        endDrag();
+                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP && collapsed) {
+                        setCollapsed(false);
+                    }
+                    return true;
+                default:
+                    return true;
+            }
         }
     }
-    private static class RecordView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Handler handler = new Handler();
-        private boolean spinning; private float angle;
-        private final Runnable tick = new Runnable() { @Override public void run() { if (spinning) { angle=(angle+14)%360; invalidate(); handler.postDelayed(this, 25); } } };
-        RecordView(android.content.Context context) { super(context); setLayerType(View.LAYER_TYPE_SOFTWARE, null); }
-        void setPlaying(boolean value) {
-            if (spinning == value) return;
-            spinning=value; handler.removeCallbacks(tick); if (spinning) handler.post(tick); invalidate();
-        }
-        @Override protected void onDraw(Canvas c) {
-            super.onDraw(c); float x=getWidth()/2f, y=getHeight()/2f, r=Math.min(x,y)-2;
-            c.save(); c.rotate(angle,x,y);
-            paint.setStyle(Paint.Style.FILL); paint.setColor(Color.rgb(5,5,7)); c.drawCircle(x,y,r,paint);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(dpStatic(getContext(),1.2f)); paint.setColor(Color.rgb(75,75,82));
-            for(int i=1;i<7;i++) c.drawCircle(x,y,r*i/7f,paint);
-            paint.setStyle(Paint.Style.FILL); paint.setColor(Color.rgb(30,215,96)); c.drawCircle(x,y,r*.25f,paint);
-            paint.setColor(Color.WHITE); c.drawCircle(x,y,r*.055f,paint);
-            c.restore();
-        }
-        private static float dpStatic(android.content.Context c,float n) { return n*c.getResources().getDisplayMetrics().density; }
+
+    private void beginDrag() {
+        root.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120).start();
     }
-    @Override public void onDestroy() {
-        getSharedPreferences("spotify_native", MODE_PRIVATE).edit().putBoolean("overlay_enabled", false).apply();
-        if (record != null) record.setPlaying(false);
-        if (attached && wm != null) { wm.removeView(panel); attached=false; }
-        controlWorker.shutdownNow();
-        stopForeground(true); super.onDestroy();
+
+    private void endDrag() {
+        root.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(new OvershootInterpolator(2f)).start();
+        settle();
     }
-    @Override public IBinder onBind(Intent intent) { return null; }
+
+    private void moveTo(int x, int y) {
+        if (!attached) return;
+        lp.x = Math.max(0, Math.min(x, sw - curW()));
+        lp.y = Math.max(0, Math.min(y, sh - curH()));
+        wm.updateViewLayout(root, lp);
+    }
+
+    /** Bolha encaixa na borda mais próxima; o painel apenas fica dentro da tela. */
+    private void settle() {
+        int w = curW(), h = curH(), margin = dp(8);
+        int ty = Math.max(margin, Math.min(lp.y, sh - h - margin));
+        int tx;
+        if (collapsed) tx = (lp.x + w / 2 < sw / 2) ? margin : sw - w - margin;
+        else tx = Math.max(margin, Math.min(lp.x, sw - w - margin));
+        animateWindowTo(tx, ty);
+    }
+
+    private void animateWindowTo(final int tx, final int ty) {
+        if (posAnim != null) posAnim.cancel();
+        final int sx = lp.x, sy = lp.y;
+        if (sx == tx && sy == ty) {
+            savePosition();
+            return;
+        }
+        posAnim = ValueAnimator.ofFloat(0f, 1f);
+        posAnim.setDuration(340);
+        posAnim.setInterpolator(new OvershootInterpolator(0.9f));
+        posAnim.addUpdateListener(a -> {
+            if (!attached) return;
+            float f = (Float) a.getAnimatedValue();
+            lp.x = sx + (int) ((tx - sx) * f);
+            lp.y = sy + (int) ((ty - sy) * f);
+            wm.updateViewLayout(root, lp);
+        });
+        posAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) { savePosition(); }
+        });
+        posAnim.start();
+    }
+
+    private void savePosition() {
+        if (lp != null) prefs().edit().putInt("overlay_x", lp.x).putInt("overlay_y", lp.y).apply();
+    }
+
+    // ------------------------------------------------ minimizar / expandir / fechar
+
+    private void setCollapsed(final boolean value) {
+        if (value == collapsed || closing || transitioning || !attached) return;
+        transitioning = true;
+        collapsed = value;
+        prefs().edit().putBoolean("overlay_collapsed", value).apply();
+        final int vx = dp(16) + dp(17), vy = dp(12) + dp(17), bubbleC = bubbleSize() / 2;
+        if (value) {
+            panel.setPivotX(vx);
+            panel.setPivotY(vy);
+            panel.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f).setDuration(150)
+                    .setInterpolator(new AccelerateInterpolator()).withEndAction(() -> {
+                panel.setVisibility(View.GONE);
+                panel.setAlpha(1f);
+                panel.setScaleX(1f);
+                panel.setScaleY(1f);
+                lp.x += vx - bubbleC;
+                lp.y += vy - bubbleC;
+                bubble.setAlpha(0f);
+                bubble.setScaleX(0.5f);
+                bubble.setScaleY(0.5f);
+                bubble.setVisibility(View.VISIBLE);
+                if (attached) wm.updateViewLayout(root, lp);
+                bubble.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(280)
+                        .setInterpolator(new OvershootInterpolator(2f)).start();
+                transitioning = false;
+                applySpin();
+                settle();
+            }).start();
+        } else {
+            bubble.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(120).withEndAction(() -> {
+                bubble.setVisibility(View.GONE);
+                bubble.setAlpha(1f);
+                bubble.setScaleX(1f);
+                bubble.setScaleY(1f);
+                lp.x -= vx - bubbleC;
+                lp.y -= vy - bubbleC;
+                panel.setPivotX(vx);
+                panel.setPivotY(vy);
+                panel.setAlpha(0f);
+                panel.setScaleX(0.55f);
+                panel.setScaleY(0.55f);
+                panel.setVisibility(View.VISIBLE);
+                if (attached) wm.updateViewLayout(root, lp);
+                panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300)
+                        .setInterpolator(new OvershootInterpolator(1.6f)).start();
+                transitioning = false;
+                applySpin();
+                render(false);
+                settle();
+            }).start();
+        }
+    }
+
+    private void closeAnimated() {
+        if (closing || root == null) {
+            if (root == null) stopSelf();
+            return;
+        }
+        closing = true;
+        root.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(170).withEndAction(this::stopSelf).start();
+    }
+
+    // ------------------------------------------------------------ renderização
+
+    private final PlayerEngine.Listener listener = new PlayerEngine.Listener() {
+        @Override void onPlaybackChanged() { render(true); }
+        @Override void onTrackChanged() {
+            lastIdx = -3;
+            render(true);
+            applyArt();
+        }
+        @Override void onArtChanged() { applyArt(); }
+        @Override void onLyricsChanged() { renderLyric(true); }
+        @Override void onAuthLost() { render(false); }
+        @Override void onMessage(String message) {
+            if (!MainActivity.appVisible) Toast.makeText(FloatingLyricsService.this, message, Toast.LENGTH_SHORT).show();
+        }
+    };
+
+    private void applyArt() {
+        if (!attached) return;
+        vinylPanel.setArt(engine.art(), engine.accent());
+        vinylBubble.setArt(engine.art(), engine.accent());
+        coverBg.setArt(engine.art(), true);
+        animateTint(engine.accent());
+    }
+
+    private void animateTint(int target) {
+        if (tintAnim != null) tintAnim.cancel();
+        if (target == tint) return;
+        tintAnim = ValueAnimator.ofObject(new ArgbEvaluator(), tint, target);
+        tintAnim.setDuration(600);
+        tintAnim.addUpdateListener(a -> {
+            tint = (Integer) a.getAnimatedValue();
+            applyTint();
+        });
+        tintAnim.start();
+    }
+
+    private void applyTint() {
+        coverBg.setTint(tint);
+        bubbleBg.setStroke(dp(2), Ui.withAlpha(tint, 220));
+        progress.setAlwaysThumb(true, tint);
+    }
+
+    private void applySpin() {
+        boolean pl = engine != null && engine.playing();
+        vinylPanel.setSpinning(pl && !collapsed);
+        vinylBubble.setSpinning(pl && collapsed);
+    }
+
+    private static String fmt(long ms) {
+        long s = Math.max(0, ms / 1000);
+        return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
+    }
+
+    private void render(boolean animate) {
+        if (!attached) return;
+        renderTitle(animate && !collapsed);
+        playPause.setPlaying(engine.playing(), animate && !collapsed);
+        applySpin();
+        renderTimes(engine.position());
+        renderLyric(animate);
+        if (!collapsed && engine.playing()) kickFrame();
+    }
+
+    /** "Título • Artista", com o título em negrito. */
+    private void renderTitle(boolean animate) {
+        boolean has = engine.hasTrack();
+        String t = has ? engine.title() : "Letras do Spotify";
+        String a = has ? engine.artist() : (engine.isLoggedIn() ? "" : "faça login no app");
+        String key = t + "\u0000" + a;
+        if (key.equals(shownTitleKey)) return;
+        shownTitleKey = key;
+        final SpannableStringBuilder sb = new SpannableStringBuilder(t);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), 0, t.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!a.isEmpty()) sb.append("  •  ").append(a);
+        if (!animate) {
+            titleLine.setText(sb);
+            return;
+        }
+        titleLine.animate().cancel();
+        titleLine.animate().alpha(0f).setDuration(110).withEndAction(() -> {
+            titleLine.setText(sb);
+            titleLine.animate().alpha(1f).setDuration(240).start();
+        }).start();
+    }
+
+    private void renderTimes(long pos) {
+        long dur = engine.duration();
+        progress.setProgress(dur > 0 ? (float) pos / dur : 0f);
+        long sec = pos / 1000;
+        if (sec != lastElapsedSec) {
+            lastElapsedSec = sec;
+            elapsed.setText(fmt(pos));
+        }
+        if (dur != lastDuration) {
+            lastDuration = dur;
+            duration.setText(fmt(dur));
+        }
+    }
+
+    private static String clean(String s) { return s == null || s.trim().isEmpty() ? "♪" : s; }
+
+    private void renderLyric(boolean animate) {
+        if (!attached) return;
+        PlayerEngine.Lyrics ly = engine.lyrics();
+        String cur, prev = "", next = "";
+        if (!engine.isLoggedIn()) {
+            cur = "Conecte-se ao Spotify no aplicativo";
+        } else if (!engine.hasTrack()) {
+            cur = "Aguardando música…";
+        } else {
+            switch (engine.lyricsStatus()) {
+                case PlayerEngine.LYRICS_LOADING:
+                    cur = "Buscando letra…";
+                    break;
+                case PlayerEngine.LYRICS_READY:
+                    if (ly != null && ly.synced) {
+                        int idx = PlayerEngine.lineAt(ly, engine.position());
+                        cur = idx >= 0 ? clean(ly.lines[idx]) : "♪";
+                        prev = idx > 0 ? clean(ly.lines[idx - 1]) : "";
+                        next = idx + 1 < ly.size() ? clean(ly.lines[idx + 1]) : "";
+                    } else if (ly != null && ly.size() == 1) {
+                        cur = clean(ly.lines[0]);
+                    } else {
+                        cur = "♪";
+                        next = "Letra sem sincronização";
+                    }
+                    break;
+                case PlayerEngine.LYRICS_MISSING:
+                    cur = "Letra não encontrada";
+                    break;
+                default:
+                    cur = "Não foi possível buscar a letra";
+                    break;
+            }
+        }
+        lastIdx = PlayerEngine.lineAt(ly, engine.position());
+        lastStatus = engine.lyricsStatus();
+        lastLyrics = ly;
+        if (!cur.equals(shownLine)) {
+            if (shownLine == null || !animate || collapsed) lyricSwitcher.setCurrentText(cur);
+            else lyricSwitcher.setText(cur);
+            shownLine = cur;
+        }
+        boolean fade = animate && !collapsed;
+        if (!prev.equals(shownPrev)) {
+            shownPrev = prev;
+            Ui.swapText(prevLine, prev, fade, dp(4));
+        }
+        if (!next.equals(shownNext)) {
+            shownNext = next;
+            Ui.swapText(nextLine, next, fade, dp(4));
+        }
+    }
+
+    private void kickFrame() {
+        if (!frameScheduled && attached && !collapsed) {
+            frameScheduled = true;
+            root.postOnAnimation(frame);
+        }
+    }
+
+    private final Runnable frame = new Runnable() {
+        @Override public void run() {
+            frameScheduled = false;
+            if (!attached || collapsed || closing) return;
+            long pos = engine.position();
+            renderTimes(pos);
+            PlayerEngine.Lyrics ly = engine.lyrics();
+            int idx = PlayerEngine.lineAt(ly, pos);
+            if (idx != lastIdx || engine.lyricsStatus() != lastStatus || ly != lastLyrics) renderLyric(true);
+            if (engine.playing()) {
+                frameScheduled = true;
+                root.postOnAnimation(this);
+            }
+        }
+    };
 }
