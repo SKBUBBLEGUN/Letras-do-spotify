@@ -557,7 +557,7 @@ public class FloatingLyricsService extends Service {
     }
 
     private void applyTint() {
-        coverBg.setTint(tint);
+        coverBg.setAccentTint(tint);
         bubbleBg.setStroke(dp(2), Ui.withAlpha(tint, 220));
         progress.setAlwaysThumb(true, tint);
     }
