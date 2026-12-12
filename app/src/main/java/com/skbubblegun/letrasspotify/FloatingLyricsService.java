@@ -168,7 +168,7 @@ public class FloatingLyricsService extends Service {
         if (collapsed || closing || !attached) return;
         int option = (prefs().getInt("overlay_size", 1) + 1) % 3;
         prefs().edit().putInt("overlay_size", option).apply();
-        ViewGroup.LayoutParams params = panel.getLayoutParams();
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
         params.width = panelWidth();
         panel.setLayoutParams(params);
         panel.requestLayout();
