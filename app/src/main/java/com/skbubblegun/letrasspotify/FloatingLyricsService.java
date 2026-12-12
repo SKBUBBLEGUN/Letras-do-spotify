@@ -380,7 +380,7 @@ public class FloatingLyricsService extends Service {
     private final class OverlayRoot extends FrameLayout {
         private float downX, downY, pinchStartDistance, pinchStartScale;
         private int startX, startY;
-        private boolean dragging, pinching;
+        private boolean dragging, pinching, pinchGesture;
         private final int slop;
 
         OverlayRoot(Context c) {
@@ -411,6 +411,7 @@ public class FloatingLyricsService extends Service {
                 case MotionEvent.ACTION_POINTER_DOWN:
                     if (!collapsed && e.getPointerCount() >= 2) {
                         pinching = true;
+                        pinchGesture = true;
                         dragging = false;
                         pinchStartDistance = pointerDistance(e);
                         pinchStartScale = panelScale;
@@ -442,7 +443,7 @@ public class FloatingLyricsService extends Service {
                     }
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (pinching && e.getPointerCount() >= 2) {
+                    if (pinchGesture && pinching && e.getPointerCount() >= 2) {
                         float distance = pointerDistance(e);
                         if (pinchStartDistance > dp(24)) applyPanelScale(pinchStartScale * distance / pinchStartDistance);
                         return true;
@@ -461,7 +462,7 @@ public class FloatingLyricsService extends Service {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (pinching) { pinching = false; savePosition(); }
+                    if (pinchGesture) { pinchGesture = false; pinching = false; savePosition(); }
                     if (dragging) {
                         dragging = false;
                         endDrag();
