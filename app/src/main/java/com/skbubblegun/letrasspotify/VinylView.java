@@ -27,7 +27,7 @@ import java.util.Random;
  */
 final class VinylView extends View {
     static final int STYLE_CLASSIC = 0, STYLE_MARBLE = 1, STYLE_SPLATTER = 2, STYLE_CLEAR = 3;
-    private static final float FULL_SPEED = 200f; // graus/s (33 1/3 rpm)
+    private static final float FULL_SPEED = 45f; // rotação visual mais suave e lenta
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Matrix matrix = new Matrix();
@@ -295,10 +295,7 @@ final class VinylView extends View {
         c.drawCircle(cx, cy, lr, paint);
         paint.setColor(Color.argb(46, 255, 255, 255));
         c.drawCircle(cx, cy, lr + Math.max(2f, density * 2.5f), paint);
-        // marca no disco: deixa o giro visível
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(150, 255, 255, 255));
-        c.drawCircle(cx + r * 0.84f, cy, Math.max(1.2f, r * 0.03f), paint);
+        // sem marcador branco externo: mantém o disco visualmente limpo
         // furo central
         paint.setColor(Color.rgb(10, 10, 12));
         c.drawCircle(cx, cy, r * 0.06f, paint);
