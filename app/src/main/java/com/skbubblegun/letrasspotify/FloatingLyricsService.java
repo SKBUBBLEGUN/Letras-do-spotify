@@ -158,7 +158,23 @@ public class FloatingLyricsService extends Service {
         sh = m.heightPixels;
     }
 
-    private int panelWidth() { return Math.min(dp(336), sw - dp(16)); }
+    private int panelWidth() {
+        int option = prefs().getInt("overlay_size", 1); // 0 pequeno, 1 médio, 2 grande
+        int requested = dp(option == 0 ? 280 : option == 2 ? 390 : 336);
+        return Math.min(requested, sw - dp(16));
+    }
+
+    private void cyclePanelSize() {
+        if (collapsed || closing || !attached) return;
+        int option = (prefs().getInt("overlay_size", 1) + 1) % 3;
+        prefs().edit().putInt("overlay_size", option).apply();
+        ViewGroup.LayoutParams params = panel.getLayoutParams();
+        params.width = panelWidth();
+        panel.setLayoutParams(params);
+        panel.requestLayout();
+        wm.updateViewLayout(root, lp);
+        Toast.makeText(this, "Tamanho da janela: " + (option == 0 ? "pequeno" : option == 1 ? "médio" : "grande"), Toast.LENGTH_SHORT).show();
+    }
     private int bubbleSize() { return dp(58); }
     private int curW() { return collapsed ? bubbleSize() : panelWidth(); }
     private int curH() { return collapsed ? bubbleSize() : (panelHeight > 0 ? panelHeight : dp(300)); }
@@ -252,6 +268,13 @@ public class FloatingLyricsService extends Service {
         brand.setLetterSpacing(0.04f);
         brand.setPadding(dp(10), 0, 0, 0);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView resize = label(12, Color.WHITE, true);
+        resize.setText("↔");
+        resize.setGravity(Gravity.CENTER);
+        resize.setContentDescription("Alterar tamanho da janela");
+        resize.setBackground(Ui.rect(Color.argb(46, 255, 255, 255), dp(16)));
+        resize.setOnClickListener(v -> cyclePanelSize());
+        header.addView(resize, new LinearLayout.LayoutParams(dp(32), dp(32)));
         header.addView(circleButton(MediaIconView.MINIMIZE, 32, Color.argb(46, 255, 255, 255), "Minimizar",
                 v -> setCollapsed(true)), new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
