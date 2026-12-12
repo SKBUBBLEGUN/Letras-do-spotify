@@ -68,7 +68,8 @@ public class FloatingLyricsService extends Service {
     private GradientDrawable bubbleBg;
     private ValueAnimator tintAnim, posAnim;
     private int tint = Ui.GREEN;
-    private int sw, sh, panelHeight;
+    private int sw, sh, panelHeight, basePanelWidth, basePanelHeight;
+    private float panelScale = 1f;
     private boolean attached, collapsed, closing, transitioning, frameScheduled, listenerAdded;
     private String shownLine, shownPrev = "", shownNext = "", shownTitleKey = "";
     private long lastElapsedSec = -1, lastDuration = -1;
@@ -158,22 +159,25 @@ public class FloatingLyricsService extends Service {
         sh = m.heightPixels;
     }
 
-    private int panelWidth() {
-        int option = prefs().getInt("overlay_size", 1); // 0 pequeno, 1 médio, 2 grande
-        int requested = dp(option == 0 ? 280 : option == 2 ? 390 : 336);
-        return Math.min(requested, sw - dp(16));
-    }
+    private int panelWidth() { return Math.min(dp(336), sw - dp(16)); }
 
-    private void cyclePanelSize() {
-        if (collapsed || closing || !attached) return;
-        int option = (prefs().getInt("overlay_size", 1) + 1) % 3;
-        prefs().edit().putInt("overlay_size", option).apply();
-        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        params.width = panelWidth();
-        panel.setLayoutParams(params);
-        panel.requestLayout();
-        wm.updateViewLayout(root, lp);
-        Toast.makeText(this, "Tamanho da janela: " + (option == 0 ? "pequeno" : option == 1 ? "médio" : "grande"), Toast.LENGTH_SHORT).show();
+    private void applyPanelScale(float scale) {
+        panelScale = Math.max(0.55f, Math.min(1.65f, scale));
+        if (panel == null || lp == null || collapsed) return;
+        panel.setPivotX(0f);
+        panel.setPivotY(0f);
+        panel.setScaleX(panelScale);
+        panel.setScaleY(panelScale);
+        int width = Math.max(dp(180), Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale)));
+        int height = Math.max(dp(150), Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale)));
+        lp.width = width;
+        lp.height = height;
+        if (attached) {
+            lp.x = Math.max(0, Math.min(lp.x, sw - width));
+            lp.y = Math.max(0, Math.min(lp.y, sh - height));
+            wm.updateViewLayout(root, lp);
+        }
+        prefs().edit().putFloat("overlay_scale", panelScale).apply();
     }
     private int bubbleSize() { return dp(58); }
     private int curW() { return collapsed ? bubbleSize() : panelWidth(); }
@@ -186,6 +190,9 @@ public class FloatingLyricsService extends Service {
         root = new OverlayRoot(this);
         buildPanel();
         buildBubble();
+        panelScale = Math.max(0.55f, Math.min(1.65f, prefs().getFloat("overlay_scale", 1f)));
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.addView(panel, new FrameLayout.LayoutParams(panelWidth(), FrameLayout.LayoutParams.WRAP_CONTENT));
         root.addView(bubble, new FrameLayout.LayoutParams(bubbleSize(), bubbleSize()));
         panel.setVisibility(collapsed ? View.GONE : View.VISIBLE);
@@ -204,6 +211,20 @@ public class FloatingLyricsService extends Service {
         lp.y = Math.max(0, Math.min(lp.y, sh - curH()));
         wm.addView(root, lp);
         attached = true;
+        panel.post(() -> {
+            if (!attached || collapsed) return;
+            basePanelWidth = panel.getWidth();
+            basePanelHeight = panel.getHeight();
+            panel.setPivotX(0f);
+            panel.setPivotY(0f);
+            panel.setScaleX(panelScale);
+            panel.setScaleY(panelScale);
+            if (Math.abs(panelScale - 1f) > 0.001f) {
+                lp.width = Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale));
+                lp.height = Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale));
+                wm.updateViewLayout(root, lp);
+            }
+        });
 
         root.setAlpha(0f);
         root.setScaleX(0.86f);
@@ -268,13 +289,6 @@ public class FloatingLyricsService extends Service {
         brand.setLetterSpacing(0.04f);
         brand.setPadding(dp(10), 0, 0, 0);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView resize = label(12, Color.WHITE, true);
-        resize.setText("↔");
-        resize.setGravity(Gravity.CENTER);
-        resize.setContentDescription("Alterar tamanho da janela");
-        resize.setBackground(Ui.rect(Color.argb(46, 255, 255, 255), dp(16)));
-        resize.setOnClickListener(v -> cyclePanelSize());
-        header.addView(resize, new LinearLayout.LayoutParams(dp(32), dp(32)));
         header.addView(circleButton(MediaIconView.MINIMIZE, 32, Color.argb(46, 255, 255, 255), "Minimizar",
                 v -> setCollapsed(true)), new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
@@ -364,14 +378,20 @@ public class FloatingLyricsService extends Service {
     // ------------------------------------------------------------- arrastar
 
     private final class OverlayRoot extends FrameLayout {
-        private float downX, downY;
+        private float downX, downY, pinchStartDistance, pinchStartScale;
         private int startX, startY;
-        private boolean dragging;
+        private boolean dragging, pinching;
         private final int slop;
 
         OverlayRoot(Context c) {
             super(c);
             slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+
+        private float pointerDistance(MotionEvent e) {
+            float dx = e.getX(0) - e.getX(1);
+            float dy = e.getY(0) - e.getY(1);
+            return (float) Math.sqrt(dx * dx + dy * dy);
         }
 
         private boolean beyondSlop(MotionEvent e) {
@@ -388,7 +408,17 @@ public class FloatingLyricsService extends Service {
                     dragging = false;
                     if (posAnim != null) posAnim.cancel();
                     break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (!collapsed && e.getPointerCount() >= 2) {
+                        pinching = true;
+                        dragging = false;
+                        pinchStartDistance = pointerDistance(e);
+                        pinchStartScale = panelScale;
+                        return true;
+                    }
+                    break;
                 case MotionEvent.ACTION_MOVE:
+                    if (pinching) return true;
                     if (!dragging && beyondSlop(e)) {
                         dragging = true;
                         beginDrag();
@@ -403,15 +433,35 @@ public class FloatingLyricsService extends Service {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (!collapsed && e.getPointerCount() >= 2) {
+                        pinching = true;
+                        dragging = false;
+                        pinchStartDistance = pointerDistance(e);
+                        pinchStartScale = panelScale;
+                    }
+                    return true;
                 case MotionEvent.ACTION_MOVE:
+                    if (pinching && e.getPointerCount() >= 2) {
+                        float distance = pointerDistance(e);
+                        if (pinchStartDistance > dp(24)) applyPanelScale(pinchStartScale * distance / pinchStartDistance);
+                        return true;
+                    }
                     if (!dragging && beyondSlop(e)) {
                         dragging = true;
                         beginDrag();
                     }
                     if (dragging) moveTo(startX + (int) (e.getRawX() - downX), startY + (int) (e.getRawY() - downY));
                     return true;
+                case MotionEvent.ACTION_POINTER_UP:
+                    if (pinching) {
+                        pinching = false;
+                        savePosition();
+                    }
+                    return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
+                    if (pinching) { pinching = false; savePosition(); }
                     if (dragging) {
                         dragging = false;
                         endDrag();
