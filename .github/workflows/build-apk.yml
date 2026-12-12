@@ -95,3 +95,5 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+# Reexecução solicitada para validar novamente a versão 1.6.1.
