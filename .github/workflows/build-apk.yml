@@ -79,21 +79,21 @@ jobs:
           test -x "$APKSIGNER"
 
           BADGING=$("$AAPT" dump badging "$APK")
-          echo "$BADGING" | grep -F "package: name='com.skbubblegun.letrasspotify' versionCode='8' versionName='1.6.1'"
+          echo "$BADGING" | grep -F "package: name='com.skbubblegun.letrasspotify' versionCode='9' versionName='1.6.2'"
           CERT_SHA1=$("$APKSIGNER" verify --print-certs "$APK" 2>&1 | sed -nE 's/.*certificate SHA-1 digest: ([[:xdigit:]]{40}).*/\1/ip' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
           EXPECTED_SHA1="44B228BD3748893E9C72A41B518E17F2D917AA3E"
           echo "Keystore certificate SHA-1: $EXPECTED_SHA1"
           echo "Built APK certificate SHA-1: $CERT_SHA1"
           test -n "$CERT_SHA1" || { echo "::error::Could not read the APK signing certificate."; exit 1; }
           test "$CERT_SHA1" = "$EXPECTED_SHA1" || { echo "::error::APK was signed with a different certificate; compare the two SHA-1 values above."; exit 1; }
-          echo "Release APK verified: applicationId, version 1.6.1 (versionCode 8), and signing certificate."
+          echo "Release APK verified: applicationId, version 1.6.2 (versionCode 9), and signing certificate."
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: Letras-do-Spotify-APK-v1.6.1
+          name: Letras-do-Spotify-APK-v1.6.2
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
 
-# Reexecução solicitada para validar novamente a versão 1.6.1.
+# Reexecução solicitada para validar novamente a versão 1.6.2.
