@@ -31,4 +31,4 @@ jobs:
           path: Letras-do-Spotify-Codigo-Fonte.zip
           if-no-files-found: error
 
-# Source ZIP refreshed for version 1.6.2.
+# Source ZIP refreshed for version 1.6.3.

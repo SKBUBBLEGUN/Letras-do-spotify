@@ -27,6 +27,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.AlphaAnimation;
@@ -121,8 +122,16 @@ public class FloatingLyricsService extends Service {
         super.onConfigurationChanged(newConfig);
         if (!attached) return;
         measureScreen();
-        panel.getLayoutParams().width = panelWidth();
-        panel.requestLayout();
+        // mede de novo o tamanho natural do painel (a largura depende da tela)
+        basePanelWidth = 0;
+        basePanelHeight = 0;
+        ViewGroup.LayoutParams pl = panel.getLayoutParams();
+        pl.width = panelWidth();
+        pl.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        panel.setLayoutParams(pl);
+        lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+        wm.updateViewLayout(root, lp);
         moveTo(lp.x, lp.y);
         savePosition();
     }
@@ -161,37 +170,84 @@ public class FloatingLyricsService extends Service {
 
     private int panelWidth() { return Math.min(dp(336), sw - dp(16)); }
 
-    private void applyPanelScale(float scale, float focusX, float focusY,
-                                 float startScale, int startX, int startY,
-                                 float startFocusX, float startFocusY) {
-        if (panel == null || lp == null || collapsed || basePanelWidth <= 0 || basePanelHeight <= 0) return;
-        float maxScale = Math.min((sw - dp(16)) / (float) basePanelWidth,
-                (sh - dp(24)) / (float) basePanelHeight);
-        maxScale = Math.max(0.5f, Math.min(2.5f, maxScale));
-        panelScale = Math.max(0.45f, Math.min(maxScale, scale));
+    private int bubbleSize() { return dp(58); }
 
-        // Zoom ancorado no ponto médio dos dedos, como no gesto de pinça do vídeo.
-        float ratio = panelScale / Math.max(0.01f, startScale);
-        int width = Math.max(dp(120), Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale)));
-        int height = Math.max(dp(100), Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale)));
-        lp.width = width;
-        lp.height = height;
-        lp.x = Math.round(startFocusX - (startFocusX - startX) * ratio);
-        lp.y = Math.round(startFocusY - (startFocusY - startY) * ratio);
-        lp.x = Math.max(0, Math.min(lp.x, sw - width));
-        lp.y = Math.max(0, Math.min(lp.y, sh - height));
+    /** Tamanho atual da janela na tela (já com a escala da pinça). */
+    private int curW() {
+        if (collapsed) return bubbleSize();
+        return basePanelWidth > 0 ? Math.round(basePanelWidth * panelScale) : panelWidth();
+    }
 
-        // O conteúdo é escalado uniformemente: largura e altura acompanham a mesma pinça.
+    private int curH() {
+        if (collapsed) return bubbleSize();
+        return basePanelHeight > 0 ? Math.round(basePanelHeight * panelScale) : dp(300);
+    }
+
+    private float maxPanelScale() {
+        if (basePanelWidth <= 0 || basePanelHeight <= 0) return 1.65f;
+        float m = Math.min((sw - dp(16)) / (float) basePanelWidth, (sh - dp(24)) / (float) basePanelHeight);
+        return Math.max(0.5f, Math.min(2.5f, m));
+    }
+
+    /** Define o tamanho da janela conforme o modo (bolha ou painel) e a escala; não redesenha. */
+    private void syncWindowSize() {
+        if (collapsed || basePanelWidth <= 0 || basePanelHeight <= 0) {
+            lp.width = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+        } else {
+            lp.width = Math.round(basePanelWidth * panelScale);
+            lp.height = Math.round(basePanelHeight * panelScale);
+        }
+    }
+
+    /** O painel é escalado a partir do canto superior esquerdo; o tamanho natural fica fixo. */
+    private void applyScaleToPanel() {
         panel.setPivotX(0f);
         panel.setPivotY(0f);
-        panel.setScaleX(panelScale);
-        panel.setScaleY(panelScale);
-        if (attached) wm.updateViewLayout(root, lp);
-        prefs().edit().putFloat("overlay_scale", panelScale).apply();
+        if (!transitioning) {
+            panel.setScaleX(panelScale);
+            panel.setScaleY(panelScale);
+        }
     }
-    private int bubbleSize() { return dp(58); }
-    private int curW() { return collapsed ? bubbleSize() : panelWidth(); }
-    private int curH() { return collapsed ? bubbleSize() : (panelHeight > 0 ? panelHeight : dp(300)); }
+
+    /** Chamado quando o tamanho natural do painel foi medido: trava o tamanho e aplica a escala salva. */
+    private void onBaseMeasured() {
+        if (!attached || basePanelWidth <= 0 || basePanelHeight <= 0) return;
+        ViewGroup.LayoutParams pl = panel.getLayoutParams();
+        pl.width = basePanelWidth;
+        pl.height = basePanelHeight;
+        panel.setLayoutParams(pl);
+        panelScale = Math.max(0.45f, Math.min(maxPanelScale(), panelScale));
+        applyScaleToPanel();
+        syncWindowSize();
+        lp.x = Math.max(0, Math.min(lp.x, sw - curW()));
+        lp.y = Math.max(0, Math.min(lp.y, sh - curH()));
+        wm.updateViewLayout(root, lp);
+    }
+
+    /** Zoom ancorado no ponto médio dos dedos: o ponto sob os dedos fica no mesmo lugar. */
+    private void applyPanelScale(float target, float startScale, int startX, int startY,
+                                 float startFocusX, float startFocusY) {
+        if (!attached || collapsed || basePanelWidth <= 0 || basePanelHeight <= 0) return;
+        panelScale = Math.max(0.45f, Math.min(maxPanelScale(), target));
+        float ratio = panelScale / Math.max(0.01f, startScale);
+        applyScaleToPanel();
+        syncWindowSize();
+        lp.x = Math.round(startFocusX - (startFocusX - startX) * ratio);
+        lp.y = Math.round(startFocusY - (startFocusY - startY) * ratio);
+        lp.x = Math.max(0, Math.min(lp.x, sw - curW()));
+        lp.y = Math.max(0, Math.min(lp.y, sh - curH()));
+        wm.updateViewLayout(root, lp);
+    }
+
+    /** Fim da pinça: gruda em 100% se estiver perto, salva e encaixa na tela. */
+    private void finishPinch() {
+        if (Math.abs(panelScale - 1f) < 0.04f && panelScale != 1f) {
+            applyPanelScale(1f, panelScale, lp.x, lp.y, lp.x + curW() / 2f, lp.y + curH() / 2f);
+        }
+        prefs().edit().putFloat("overlay_scale", panelScale).apply();
+        settle();
+    }
 
     private void createOverlay() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -200,7 +256,7 @@ public class FloatingLyricsService extends Service {
         root = new OverlayRoot(this);
         buildPanel();
         buildBubble();
-        panelScale = Math.max(0.55f, Math.min(1.65f, prefs().getFloat("overlay_scale", 1f)));
+        panelScale = Math.max(0.45f, Math.min(2.5f, prefs().getFloat("overlay_scale", 1f)));
         root.setClipChildren(false);
         root.setClipToPadding(false);
         root.addView(panel, new FrameLayout.LayoutParams(panelWidth(), FrameLayout.LayoutParams.WRAP_CONTENT));
@@ -221,21 +277,6 @@ public class FloatingLyricsService extends Service {
         lp.y = Math.max(0, Math.min(lp.y, sh - curH()));
         wm.addView(root, lp);
         attached = true;
-        panel.post(() -> {
-            if (!attached || collapsed) return;
-            basePanelWidth = panel.getWidth();
-            basePanelHeight = panel.getHeight();
-            panel.setPivotX(0f);
-            panel.setPivotY(0f);
-            panel.setScaleX(panelScale);
-            panel.setScaleY(panelScale);
-            if (Math.abs(panelScale - 1f) > 0.001f) {
-                lp.width = Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale));
-                lp.height = Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale));
-                wm.updateViewLayout(root, lp);
-            }
-        });
-
         root.setAlpha(0f);
         root.setScaleX(0.86f);
         root.setScaleY(0.86f);
@@ -284,7 +325,13 @@ public class FloatingLyricsService extends Service {
         coverBg = new CoverBackgroundDrawable(dp(30), Math.max(1, dp(1)));
         panel.setBackground(coverBg);
         panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, oldR, ob) -> {
-            if (v.getVisibility() == View.VISIBLE && b - t > 0) panelHeight = b - t;
+            if (v.getVisibility() != View.VISIBLE || b - t <= 0) return;
+            panelHeight = b - t;
+            if (basePanelHeight == 0) {
+                basePanelWidth = r - l;
+                basePanelHeight = b - t;
+                if (root != null) root.post(this::onBaseMeasured);
+            }
         });
         int style = prefs().getInt("vinyl_style", VinylView.STYLE_MARBLE);
 
@@ -406,6 +453,10 @@ public class FloatingLyricsService extends Service {
         }
 
         private void beginPinch(MotionEvent e) {
+            if (dragging) {
+                // o primeiro dedo já estava arrastando: desfaz o "levantar" da janela
+                root.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
             pinching = true;
             pinchGesture = true;
             dragging = false;
@@ -431,10 +482,12 @@ public class FloatingLyricsService extends Service {
                     startX = lp.x;
                     startY = lp.y;
                     dragging = false;
+                    pinching = false;
+                    pinchGesture = false;
                     if (posAnim != null) posAnim.cancel();
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    if (!collapsed && e.getPointerCount() >= 2) {
+                    if (!collapsed && !transitioning && e.getPointerCount() >= 2) {
                         beginPinch(e);
                         return true;
                     }
@@ -456,16 +509,15 @@ public class FloatingLyricsService extends Service {
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    // O início da pinça é capturado em onInterceptTouchEvent.
+                    // Se o primeiro dedo caiu numa área sem botão, o início da pinça chega aqui.
+                    if (!collapsed && !transitioning && !pinching && e.getPointerCount() >= 2) beginPinch(e);
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (pinchGesture) {
                         if (pinching && e.getPointerCount() >= 2 && pinchStartDistance > dp(24)) {
                             float distance = pointerDistance(e);
-                            float focusX = pinchStartFocusX;
-                            float focusY = pinchStartFocusY;
                             applyPanelScale(pinchStartScale * distance / pinchStartDistance,
-                                    focusX, focusY, pinchStartScale, pinchStartX, pinchStartY,
+                                    pinchStartScale, pinchStartX, pinchStartY,
                                     pinchStartFocusX, pinchStartFocusY);
                         }
                         return true;
@@ -481,7 +533,13 @@ public class FloatingLyricsService extends Service {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (pinchGesture) { pinchGesture = false; pinching = false; savePosition(); }
+                    if (pinchGesture) {
+                        pinchGesture = false;
+                        pinching = false;
+                        dragging = false;
+                        finishPinch();
+                        return true;
+                    }
                     if (dragging) {
                         dragging = false;
                         endDrag();
@@ -555,18 +613,20 @@ public class FloatingLyricsService extends Service {
         transitioning = true;
         collapsed = value;
         prefs().edit().putBoolean("overlay_collapsed", value).apply();
-        final int vx = dp(16) + dp(17), vy = dp(12) + dp(17), bubbleC = bubbleSize() / 2;
+        final float ps = panelScale;
+        final int vx = Math.round((dp(16) + dp(17)) * ps), vy = Math.round((dp(12) + dp(17)) * ps), bubbleC = bubbleSize() / 2;
+        panel.setPivotX(0f);
+        panel.setPivotY(0f);
         if (value) {
-            panel.setPivotX(vx);
-            panel.setPivotY(vy);
-            panel.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f).setDuration(150)
+            panel.animate().alpha(0f).scaleX(0.55f * ps).scaleY(0.55f * ps).setDuration(150)
                     .setInterpolator(new AccelerateInterpolator()).withEndAction(() -> {
                 panel.setVisibility(View.GONE);
                 panel.setAlpha(1f);
-                panel.setScaleX(1f);
-                panel.setScaleY(1f);
+                panel.setScaleX(ps);
+                panel.setScaleY(ps);
                 lp.x += vx - bubbleC;
                 lp.y += vy - bubbleC;
+                syncWindowSize();
                 bubble.setAlpha(0f);
                 bubble.setScaleX(0.5f);
                 bubble.setScaleY(0.5f);
@@ -586,14 +646,13 @@ public class FloatingLyricsService extends Service {
                 bubble.setScaleY(1f);
                 lp.x -= vx - bubbleC;
                 lp.y -= vy - bubbleC;
-                panel.setPivotX(vx);
-                panel.setPivotY(vy);
                 panel.setAlpha(0f);
-                panel.setScaleX(0.55f);
-                panel.setScaleY(0.55f);
+                panel.setScaleX(0.55f * ps);
+                panel.setScaleY(0.55f * ps);
                 panel.setVisibility(View.VISIBLE);
+                syncWindowSize();
                 if (attached) wm.updateViewLayout(root, lp);
-                panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300)
+                panel.animate().alpha(1f).scaleX(ps).scaleY(ps).setDuration(300)
                         .setInterpolator(new OvershootInterpolator(1.6f)).start();
                 transitioning = false;
                 applySpin();

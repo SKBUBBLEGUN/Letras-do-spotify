@@ -34,6 +34,13 @@ O login usa Authorization Code com PKCE. O Client ID e os tokens são armazenado
 - Nem todas as músicas possuem letras no LRCLIB.
 - O acesso à Web API do Spotify depende das permissões e limites aplicáveis à sua conta e ao aplicativo cadastrado.
 
+## Novidades da versão 1.6.3
+
+- Janela flutuante redimensionável com dois dedos (pinça), a partir da versão 1.6.2: o zoom fica ancorado no ponto entre os dedos, de 45% até o limite da tela, e o tamanho fica salvo.
+- A pinça agora começa em qualquer ponto da janela (antes só começava se o primeiro dedo caísse num botão).
+- Ao reduzir, o conteúdo não é mais cortado; ao ampliar, a janela não escapa da tela ao arrastar.
+- Minimizar em bolha e expandir de volta respeitam o tamanho escolhido; perto de 100% o tamanho "gruda" no original.
+
 ## Novidades da versão 1.6
 
 - Atualização baseada no projeto 1.5, mantendo o identificador Android e a configuração de assinatura permanente.
