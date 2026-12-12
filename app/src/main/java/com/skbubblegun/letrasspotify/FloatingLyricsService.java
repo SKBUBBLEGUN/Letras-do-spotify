@@ -161,22 +161,32 @@ public class FloatingLyricsService extends Service {
 
     private int panelWidth() { return Math.min(dp(336), sw - dp(16)); }
 
-    private void applyPanelScale(float scale) {
-        panelScale = Math.max(0.55f, Math.min(1.65f, scale));
-        if (panel == null || lp == null || collapsed) return;
+    private void applyPanelScale(float scale, float focusX, float focusY,
+                                 float startScale, int startX, int startY,
+                                 float startFocusX, float startFocusY) {
+        if (panel == null || lp == null || collapsed || basePanelWidth <= 0 || basePanelHeight <= 0) return;
+        float maxScale = Math.min((sw - dp(16)) / (float) basePanelWidth,
+                (sh - dp(24)) / (float) basePanelHeight);
+        maxScale = Math.max(0.5f, Math.min(2.5f, maxScale));
+        panelScale = Math.max(0.45f, Math.min(maxScale, scale));
+
+        // Zoom ancorado no ponto médio dos dedos, como no gesto de pinça do vídeo.
+        float ratio = panelScale / Math.max(0.01f, startScale);
+        int width = Math.max(dp(120), Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale)));
+        int height = Math.max(dp(100), Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale)));
+        lp.width = width;
+        lp.height = height;
+        lp.x = Math.round(startFocusX - (startFocusX - startX) * ratio);
+        lp.y = Math.round(startFocusY - (startFocusY - startY) * ratio);
+        lp.x = Math.max(0, Math.min(lp.x, sw - width));
+        lp.y = Math.max(0, Math.min(lp.y, sh - height));
+
+        // O conteúdo é escalado uniformemente: largura e altura acompanham a mesma pinça.
         panel.setPivotX(0f);
         panel.setPivotY(0f);
         panel.setScaleX(panelScale);
         panel.setScaleY(panelScale);
-        int width = Math.max(dp(180), Math.min(sw - dp(8), Math.round(basePanelWidth * panelScale)));
-        int height = Math.max(dp(150), Math.min(sh - dp(8), Math.round(basePanelHeight * panelScale)));
-        lp.width = width;
-        lp.height = height;
-        if (attached) {
-            lp.x = Math.max(0, Math.min(lp.x, sw - width));
-            lp.y = Math.max(0, Math.min(lp.y, sh - height));
-            wm.updateViewLayout(root, lp);
-        }
+        if (attached) wm.updateViewLayout(root, lp);
         prefs().edit().putFloat("overlay_scale", panelScale).apply();
     }
     private int bubbleSize() { return dp(58); }
@@ -378,7 +388,8 @@ public class FloatingLyricsService extends Service {
     // ------------------------------------------------------------- arrastar
 
     private final class OverlayRoot extends FrameLayout {
-        private float downX, downY, pinchStartDistance, pinchStartScale;
+        private float downX, downY, pinchStartDistance, pinchStartScale, pinchStartFocusX, pinchStartFocusY;
+        private int pinchStartX, pinchStartY;
         private int startX, startY;
         private boolean dragging, pinching, pinchGesture;
         private final int slop;
@@ -392,6 +403,20 @@ public class FloatingLyricsService extends Service {
             float dx = e.getX(0) - e.getX(1);
             float dy = e.getY(0) - e.getY(1);
             return (float) Math.sqrt(dx * dx + dy * dy);
+        }
+
+        private void beginPinch(MotionEvent e) {
+            pinching = true;
+            pinchGesture = true;
+            dragging = false;
+            pinchStartDistance = pointerDistance(e);
+            pinchStartScale = panelScale;
+            pinchStartX = lp.x;
+            pinchStartY = lp.y;
+            int[] location = new int[2];
+            getLocationOnScreen(location);
+            pinchStartFocusX = location[0] + (e.getX(0) + e.getX(1)) / 2f;
+            pinchStartFocusY = location[1] + (e.getY(0) + e.getY(1)) / 2f;
         }
 
         private boolean beyondSlop(MotionEvent e) {
@@ -410,11 +435,7 @@ public class FloatingLyricsService extends Service {
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     if (!collapsed && e.getPointerCount() >= 2) {
-                        pinching = true;
-                        pinchGesture = true;
-                        dragging = false;
-                        pinchStartDistance = pointerDistance(e);
-                        pinchStartScale = panelScale;
+                        beginPinch(e);
                         return true;
                     }
                     break;
@@ -435,17 +456,18 @@ public class FloatingLyricsService extends Service {
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    if (!collapsed && e.getPointerCount() >= 2) {
-                        pinching = true;
-                        dragging = false;
-                        pinchStartDistance = pointerDistance(e);
-                        pinchStartScale = panelScale;
-                    }
+                    // O início da pinça é capturado em onInterceptTouchEvent.
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (pinchGesture && pinching && e.getPointerCount() >= 2) {
-                        float distance = pointerDistance(e);
-                        if (pinchStartDistance > dp(24)) applyPanelScale(pinchStartScale * distance / pinchStartDistance);
+                    if (pinchGesture) {
+                        if (pinching && e.getPointerCount() >= 2 && pinchStartDistance > dp(24)) {
+                            float distance = pointerDistance(e);
+                            float focusX = pinchStartFocusX;
+                            float focusY = pinchStartFocusY;
+                            applyPanelScale(pinchStartScale * distance / pinchStartDistance,
+                                    focusX, focusY, pinchStartScale, pinchStartX, pinchStartY,
+                                    pinchStartFocusX, pinchStartFocusY);
+                        }
                         return true;
                     }
                     if (!dragging && beyondSlop(e)) {
@@ -455,10 +477,7 @@ public class FloatingLyricsService extends Service {
                     if (dragging) moveTo(startX + (int) (e.getRawX() - downX), startY + (int) (e.getRawY() - downY));
                     return true;
                 case MotionEvent.ACTION_POINTER_UP:
-                    if (pinching) {
-                        pinching = false;
-                        savePosition();
-                    }
+                    pinching = false;
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
