@@ -34,6 +34,14 @@ O login usa Authorization Code com PKCE. O Client ID e os tokens são armazenado
 - Nem todas as músicas possuem letras no LRCLIB.
 - O acesso à Web API do Spotify depende das permissões e limites aplicáveis à sua conta e ao aplicativo cadastrado.
 
+## Novidades da versão 1.7.0
+
+- Identificação de música pelo aplicativo Google: o botão ♫ abre a pesquisa musical do Google, sem AudD, sem token ou assinatura paga de reconhecimento.
+- O resultado da identificação aparece no Google. Ao escolher a opção do Spotify, o Letras acompanha a faixa que estiver tocando.
+- A tela de identificação não exibe porcentagem nem botão Suspender, pois a reprodução/identificação é conduzida pelo Google.
+- A pesquisa manual por nome no Spotify continua disponível.
+- Mantém a janela flutuante redimensionável por pinça (dois dedos), com tamanho salvo, e os recursos de letras sincronizadas e controles do player.
+
 ## Novidades da versão 1.6.3
 
 - Janela flutuante redimensionável com dois dedos (pinça), a partir da versão 1.6.2: o zoom fica ancorado no ponto entre os dedos, de 45% até o limite da tela, e o tamanho fica salvo.

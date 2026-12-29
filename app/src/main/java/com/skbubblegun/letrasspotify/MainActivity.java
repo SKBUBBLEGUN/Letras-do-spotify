@@ -502,6 +502,14 @@ public class MainActivity extends Activity {
         topBar.addView(themeBtn, iconLp);
         topBar.addView(menuBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         ((LinearLayout.LayoutParams) menuBtn.getLayoutParams()).leftMargin = dp(8);
+        TextView find = text("🔍 Buscar  ♫", 15, Color.WHITE, true);
+        find.setGravity(Gravity.CENTER);
+        find.setPadding(dp(16), 0, dp(16), 0);
+        find.setBackground(Ui.rect(0x66000000, dp(22)));
+        find.setOnClickListener(v -> startActivity(new Intent(this, IdentifyActivity.class)));
+        LinearLayout.LayoutParams findLp = new LinearLayout.LayoutParams(-2, dp(44));
+        findLp.leftMargin = dp(8);
+        topBar.addView(find, findLp);
         rootFrame.addView(topBar, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
         positionTopBar();
 
@@ -723,7 +731,7 @@ public class MainActivity extends Activity {
             }
         }));
         body.addView(sheetRow("Desconectar do Spotify", v -> disconnect()));
-        TextView version = text("Letras do Spotify · versão 1.6.3", 12, Color.argb(110, 255, 255, 255), false);
+        TextView version = text("Letras do Spotify · versão 1.7.0", 12, Color.argb(110, 255, 255, 255), false);
         version.setGravity(Gravity.CENTER);
         version.setPadding(0, dp(6), 0, 0);
         body.addView(version);

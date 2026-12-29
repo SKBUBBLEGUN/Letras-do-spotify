@@ -456,6 +456,52 @@ final class PlayerEngine {
         return request(API + path, method, body, "application/json", accessToken());
     }
 
+    // ------------------------------------------------------------- busca
+
+    interface Result { void done(List<String[]> tracks, String error); }
+
+    /** Cada item: {uri, título, artista}. */
+    void search(final String q, final Result cb) {
+        controlExec.execute(() -> {
+            List<String[]> out = new ArrayList<>();
+            String error = null;
+            try {
+                org.json.JSONArray items = new JSONObject(spotify("/search?type=track&limit=8&q="
+                        + enc(q), "GET", null)).getJSONObject("tracks").getJSONArray("items");
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject t = items.getJSONObject(i);
+                    out.add(new String[]{t.getString("uri"), t.getString("name"),
+                            t.getJSONArray("artists").getJSONObject(0).getString("name")});
+                }
+            } catch (Exception e) {
+                error = "Não foi possível pesquisar no Spotify.";
+            }
+            final String err = error;
+            main.post(() -> cb.done(out, err));
+        });
+    }
+
+    void playUri(final String uri, final Result cb) {
+        controlExec.execute(() -> {
+            String error = null;
+            try {
+                String body = new JSONObject().put("uris", new org.json.JSONArray().put(uri)).toString();
+                try {
+                    spotify("/me/player/play", "PUT", body);
+                } catch (HttpException e) {
+                    if (e.code != 404) throw e;
+                    String id = new JSONObject(spotify("/me/player/devices", "GET", null))
+                            .getJSONArray("devices").getJSONObject(0).getString("id");
+                    spotify("/me/player/play?device_id=" + enc(id), "PUT", body);
+                }
+            } catch (Exception e) {
+                error = "Não consegui tocar. Abra o Spotify uma vez e confira se a conta é Premium.";
+            }
+            final String err = error;
+            main.post(() -> { schedulePoll(400); cb.done(null, err); });
+        });
+    }
+
     // ------------------------------------------------------------- comandos
 
     void togglePlay() {

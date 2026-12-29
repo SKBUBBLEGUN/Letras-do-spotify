@@ -29,6 +29,13 @@
                 <data android:scheme="letrasspotify" android:host="callback" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".IdentifyActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name=".FloatingLyricsService"
             android:exported="false"

@@ -346,6 +346,16 @@ public class FloatingLyricsService extends Service {
         brand.setLetterSpacing(0.04f);
         brand.setPadding(dp(10), 0, 0, 0);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView identify = new TextView(this);
+        identify.setText("♫");
+        identify.setTextSize(18);
+        identify.setTextColor(0xFFFFFFFF);
+        identify.setGravity(android.view.Gravity.CENTER);
+        identify.setContentDescription("Identificar música");
+        identify.setOnClickListener(v -> startActivity(new android.content.Intent(this, IdentifyActivity.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("ouvir", true)));
+        header.addView(identify, new LinearLayout.LayoutParams(dp(36), dp(32)));
         header.addView(circleButton(MediaIconView.MINIMIZE, 32, Color.argb(46, 255, 255, 255), "Minimizar",
                 v -> setCollapsed(true)), new LinearLayout.LayoutParams(dp(32), dp(32)));
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
