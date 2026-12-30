@@ -71,6 +71,12 @@ public final class IdentifyActivity extends Activity {
         intro.setPadding(0, dp(10), 0, dp(20));
         page.addView(intro);
 
+        TextView listen = actionButton("OUVIR E IDENTIFICAR", true);
+        LinearLayout.LayoutParams listenLp = new LinearLayout.LayoutParams(-1, dp(56));
+        listenLp.bottomMargin = dp(20);
+        page.addView(listen, listenLp);
+        listen.setOnClickListener(v -> startActivity(new Intent(this, ListenActivity.class)));
+
         LinearLayout nowCard = card();
         page.addView(sectionLabel("REPRODUÇÃO DO APARELHO"));
         trackTitle = text("Nenhuma faixa detectada", 20, WHITE, true);
@@ -101,7 +107,7 @@ public final class IdentifyActivity extends Activity {
         page.addView(nowCard);
 
         TextView limitation = text(
-                "Importante: isso funciona com aplicativos que publicam uma sessão de mídia. Não é escuta pelo microfone e não reconhece diretamente o som interno de apps que não fornecem esses dados.",
+                "Importante: isso funciona com aplicativos que publicam uma sessão de mídia. Para outros sons, use Ouvir e identificar, que usa o microfone e envia o trecho ao AudD.",
                 12, MUTED, false);
         limitation.setPadding(dp(4), dp(12), dp(4), dp(20));
         page.addView(limitation);
