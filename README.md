@@ -34,6 +34,14 @@ O login usa Authorization Code com PKCE. O Client ID e os tokens são armazenado
 - Nem todas as músicas possuem letras no LRCLIB.
 - O acesso à Web API do Spotify depende das permissões e limites aplicáveis à sua conta e ao aplicativo cadastrado.
 
+## Novidades da versão 1.7.1
+
+- A tela de identificação foi redesenhada com fundo opaco, contraste reforçado, botões legíveis e campos de pesquisa próprios do tema escuro.
+- Abrir a identificação pela janela flutuante não dispara mais a pesquisa de música do Google nem inicia o microfone automaticamente.
+- Adiciona leitura opcional de título, artista e aplicativo da sessão de mídia ativa do Android, mediante autorização explícita em Acesso às notificações.
+- Permite preencher a pesquisa do Spotify com a faixa detectada e escolher uma versão para tocar.
+- A identificação por sessão de mídia não grava áudio. Só funciona com players que publicam os metadados da reprodução; apps que não os fornecem não podem ser identificados por esse caminho.
+
 ## Novidades da versão 1.7.0
 
 - Identificação de música pelo aplicativo Google: o botão ♫ abre a pesquisa musical do Google, sem AudD, sem token ou assinatura paga de reconhecimento.

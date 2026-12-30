@@ -731,7 +731,7 @@ public class MainActivity extends Activity {
             }
         }));
         body.addView(sheetRow("Desconectar do Spotify", v -> disconnect()));
-        TextView version = text("Letras do Spotify · versão 1.7.0", 12, Color.argb(110, 255, 255, 255), false);
+        TextView version = text("Letras do Spotify · versão 1.7.1", 12, Color.argb(110, 255, 255, 255), false);
         version.setGravity(Gravity.CENTER);
         version.setPadding(0, dp(6), 0, 0);
         body.addView(version);

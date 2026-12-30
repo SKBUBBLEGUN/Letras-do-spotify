@@ -353,8 +353,7 @@ public class FloatingLyricsService extends Service {
         identify.setGravity(android.view.Gravity.CENTER);
         identify.setContentDescription("Identificar música");
         identify.setOnClickListener(v -> startActivity(new android.content.Intent(this, IdentifyActivity.class)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("ouvir", true)));
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)));
         header.addView(identify, new LinearLayout.LayoutParams(dp(36), dp(32)));
         header.addView(circleButton(MediaIconView.MINIMIZE, 32, Color.argb(46, 255, 255, 255), "Minimizar",
                 v -> setCollapsed(true)), new LinearLayout.LayoutParams(dp(32), dp(32)));
